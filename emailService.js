@@ -9,7 +9,11 @@ const nodemailer = require('nodemailer');
 const env = process.env;
 const SMTP_HOST = env.SMTP_HOST || '';
 const SMTP_PORT = Number(env.SMTP_PORT) || 587;
-const SMTP_SECURE = String(env.SMTP_SECURE || '').toLowerCase() === 'true' || SMTP_PORT === 465;
+/* Env vars are strings: only "true"/"1" (or port 465) enable implicit TLS. */
+const SMTP_SECURE =
+  String(env.SMTP_SECURE || '').toLowerCase() === 'true' ||
+  String(env.SMTP_SECURE || '') === '1' ||
+  SMTP_PORT === 465;
 const SMTP_USER = env.SMTP_USER || '';
 const SMTP_PASS = env.SMTP_PASS || '';
 const MAIL_FROM = env.MAIL_FROM || SMTP_USER || 'noreply@brightpod.in';
@@ -21,6 +25,17 @@ function isConfigured() {
   return Boolean(SMTP_HOST && SMTP_USER && SMTP_PASS && MAIL_TO);
 }
 
+function smtpSummary() {
+  return {
+    host: SMTP_HOST || '(missing)',
+    port: SMTP_PORT,
+    secure: SMTP_SECURE,
+    user: SMTP_USER ? SMTP_USER.replace(/.(?=.{3})/g, '*') : '(missing)',
+    from: MAIL_FROM || '(missing)',
+    to: MAIL_TO || '(missing)'
+  };
+}
+
 function getTransporter() {
   if (!isConfigured()) return null;
   if (!transporter) {
@@ -28,8 +43,14 @@ function getTransporter() {
       host: SMTP_HOST,
       port: SMTP_PORT,
       secure: SMTP_SECURE,
-      auth: { user: SMTP_USER, pass: SMTP_PASS }
+      /* Port 587 uses STARTTLS; secure must be false. */
+      requireTLS: !SMTP_SECURE && SMTP_PORT === 587,
+      auth: { user: SMTP_USER, pass: SMTP_PASS },
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 20000
     });
+    console.log('SMTP transporter ready:', JSON.stringify(smtpSummary()));
   }
   return transporter;
 }
@@ -170,12 +191,24 @@ function buildAdmissionEmail(row) {
   return { subject, html, text };
 }
 
-async function sendMail(payload) {
+function classifySmtpError(err) {
+  const msg = String((err && err.message) || err || 'unknown error');
+  const code = err && (err.code || err.responseCode || err.command);
+  const lower = msg.toLowerCase();
+  let kind = 'delivery';
+  if (/auth|invalid login|badcredentials|eauth/i.test(msg) || code === 'EAUTH') kind = 'auth';
+  else if (/connect|econn|etimedout|enetunreach|socket|tls/i.test(lower) || /ECONNECTION|ETIMEDOUT|ESOCKET/i.test(String(code))) kind = 'connection';
+  return { kind, code: code || null, message: msg };
+}
+
+async function sendMail(payload, meta) {
+  const label = (meta && meta.label) || 'notification';
   const tx = getTransporter();
   if (!tx) {
-    console.warn('Email skipped: SMTP is not fully configured (SMTP_HOST, SMTP_USER, SMTP_PASS, MAIL_TO).');
+    console.warn('Email skipped (' + label + '): SMTP is not fully configured (SMTP_HOST, SMTP_USER, SMTP_PASS, MAIL_TO).');
     return { ok: false, skipped: true, error: 'SMTP not configured' };
   }
+  console.log('Email sending (' + label + '): to=' + MAIL_TO + ' subject=' + JSON.stringify(payload.subject));
   try {
     const info = await tx.sendMail({
       from: MAIL_FROM,
@@ -184,23 +217,35 @@ async function sendMail(payload) {
       text: payload.text,
       html: payload.html
     });
-    return { ok: true, messageId: info.messageId };
+    console.log(
+      'Email accepted by SMTP (' + label + '): messageId=' +
+      (info.messageId || '(none)') +
+      ' response=' + JSON.stringify(info.response || '')
+    );
+    return { ok: true, messageId: info.messageId, response: info.response };
   } catch (e) {
-    console.error('Email delivery failed:', e.message);
-    return { ok: false, error: e.message };
+    const detail = classifySmtpError(e);
+    console.error(
+      'Email delivery failed (' + label + '): kind=' + detail.kind +
+      (detail.code ? ' code=' + detail.code : '') +
+      ' message=' + detail.message
+    );
+    return { ok: false, error: detail.message, kind: detail.kind };
   }
 }
 
 async function sendEnquiryNotification(row) {
-  return sendMail(buildEnquiryEmail(row));
+  const kind = enquiryTypeLabel(row.type);
+  return sendMail(buildEnquiryEmail(row), { label: kind });
 }
 
 async function sendAdmissionNotification(row) {
-  return sendMail(buildAdmissionEmail(row));
+  return sendMail(buildAdmissionEmail(row), { label: 'admission ' + (row.regNo || row.id || '') });
 }
 
 module.exports = {
   isConfigured,
+  smtpSummary,
   sendEnquiryNotification,
   sendAdmissionNotification,
   buildEnquiryEmail,
