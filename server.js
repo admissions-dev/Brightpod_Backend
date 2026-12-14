@@ -173,8 +173,10 @@ async function createEnquiry(req) {
   await db.insertEnquiry(row);
   const kind = { enquiry: 'Enquiry', visit: 'Campus visit request', demo: 'Demo class request' }[row.type];
   notify(`${kind}: ${row.name}, ${row.mobile}, ${row.programme}${row.date ? ', ' + row.date + ' ' + row.time : ''}`);
-  // Record is already saved; email failures must not fail the API response.
-  emailService.sendEnquiryNotification(row).catch((e) => console.error('Enquiry email error:', e.message));
+  // Await email so serverless runtimes (Vercel) do not freeze before SMTP finishes.
+  // Record is already saved; email failure must not fail the API or re-insert.
+  const mail = await emailService.sendEnquiryNotification(row);
+  if (!mail.ok && !mail.skipped) console.error('Enquiry email not delivered:', mail.kind || mail.error);
   return { ok: true };
 }
 
@@ -198,8 +200,10 @@ async function createAdmission(req) {
   };
   await db.insertAdmission(row);
   notify(`New admission ${row.regNo}: ${row.childName} (${row.programme}, ${row.schedule}). Parent: ${row.fatherName || row.motherName} ${row.fatherMobile || row.motherMobile}`);
-  // Record is already saved; email failures must not fail the API response.
-  emailService.sendAdmissionNotification(row).catch((e) => console.error('Admission email error:', e.message));
+  // Await email so serverless runtimes (Vercel) do not freeze before SMTP finishes.
+  // Record is already saved; email failure must not fail the API or re-insert.
+  const mail = await emailService.sendAdmissionNotification(row);
+  if (!mail.ok && !mail.skipped) console.error('Admission email not delivered:', mail.kind || mail.error);
   return { ok: true, regNo: row.regNo };
 }
 
@@ -468,7 +472,7 @@ async function start() {
     if (!emailService.isConfigured()) {
       console.warn('WARNING: SMTP is not fully configured; enquiry/admission emails will be skipped.');
     } else {
-      console.log('Email notifications: enabled → ' + (env.MAIL_TO || 'admissions@brightpod.in'));
+      console.log('Email notifications: enabled → ' + JSON.stringify(emailService.smtpSummary()));
     }
   });
 }
