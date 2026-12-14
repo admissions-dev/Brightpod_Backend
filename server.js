@@ -1,8 +1,9 @@
 'use strict';
 /**
  * BrightPod Preschool & Academy – API + optional static host.
- * Frontend lives in ../frontend (or FRONTEND_DIR). Submissions go to MongoDB;
- * email alerts use Nodemailer (emailService.js). Requires Node.js 18+.
+ * Programme/schedule validation uses ./siteData.js (backend-owned).
+ * Optional static files: FRONTEND_DIR when SERVE_FRONTEND=true (local only).
+ * Submissions go to MongoDB; email alerts use Nodemailer. Requires Node.js 18+.
  */
 const http = require('http');
 const fs = require('fs');
@@ -37,10 +38,8 @@ const TRUST_PROXY = env.TRUST_PROXY === 'true';         // set true behind nginx
 const NOTIFY_WEBHOOK_URL = env.NOTIFY_WEBHOOK_URL || ''; // optional Slack / Discord / Google Chat webhook
 const MONGODB_URI = env.MONGODB_URI || '';
 
-/* Timings and programmes come from the same file the website uses. */
-const siteDataPath = path.join(FRONTEND_DIR, 'js', 'site-data.js');
-const siteSrc = fs.readFileSync(siteDataPath, 'utf8');
-const SITE = JSON.parse(siteSrc.slice(siteSrc.indexOf('{'), siteSrc.lastIndexOf('}') + 1));
+/* Timings and programmes – backend-owned (no frontend filesystem dependency). */
+const SITE = require('./siteData');
 
 /* ---------- Helpers ---------- */
 const clean = (v, max = 200, multiline = false) =>
