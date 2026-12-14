@@ -1,0 +1,18 @@
+{
+  "name": "brightpod-backend",
+  "version": "1.0.0",
+  "description": "BrightPod API – admissions, enquiries, MongoDB, email notifications",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "mongodb": "^7.10.0",
+    "nodemailer": "^10.6.6"
+  }
+}
