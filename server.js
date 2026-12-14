@@ -33,10 +33,22 @@ const FRONTEND_DIR = path.resolve(ROOT, env.FRONTEND_DIR || path.join('..', 'fro
 const SERVE_FRONTEND = env.SERVE_FRONTEND !== 'false'; // set SERVE_FRONTEND=false for API-only
 const ADMIN_USER = env.ADMIN_USER || 'admin';
 const ADMIN_PASSWORD = env.ADMIN_PASSWORD || '';
-const ALLOWED_ORIGIN = env.ALLOWED_ORIGIN || '';      // needed when frontend runs on another origin
 const TRUST_PROXY = env.TRUST_PROXY === 'true';         // set true behind nginx / Render / Railway etc.
 const NOTIFY_WEBHOOK_URL = env.NOTIFY_WEBHOOK_URL || ''; // optional Slack / Discord / Google Chat webhook
 const MONGODB_URI = env.MONGODB_URI || '';
+
+/* CORS: explicit origins only (no wildcard). Env ALLOWED_ORIGIN adds more (comma-separated). */
+const DEFAULT_ALLOWED_ORIGINS = [
+  'http://localhost:8080',
+  'http://127.0.0.1:8080',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'https://brightpod-frontend.vercel.app'
+];
+const ALLOWED_ORIGINS = Array.from(new Set([
+  ...DEFAULT_ALLOWED_ORIGINS,
+  ...(env.ALLOWED_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean)
+])).filter((o) => o !== '*');
 
 /* Timings and programmes – backend-owned (no frontend filesystem dependency). */
 const SITE = require('./siteData');
@@ -251,7 +263,11 @@ async function admin(req, res, url) {
 
 async function api(req, res, url) {
   const p = url.pathname;
-  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+  if (req.method === 'OPTIONS') {
+    applyCorsHeaders(req, res);
+    res.writeHead(204);
+    return res.end();
+  }
 
   if (p === '/api/health' && req.method === 'GET') {
     return json(res, 200, { ok: true, mongo: db.isReady() });
@@ -300,30 +316,33 @@ function json(res, status, obj) {
   res.end(body);
 }
 
+function isAllowedOrigin(origin) {
+  return Boolean(origin && ALLOWED_ORIGINS.includes(origin));
+}
+
+/** Reflect CORS headers for allowed browser origins (enquiry/admission/admin). */
+function applyCorsHeaders(req, res) {
+  const origin = req.headers.origin;
+  if (!isAllowedOrigin(origin)) return false;
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Max-Age', '86400');
+  return true;
+}
+
 function securityHeaders(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  const allowedOrigins = ALLOWED_ORIGIN
-    ? ALLOWED_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean)
-    : [];
-  const allowAnyOrigin = allowedOrigins.includes('*');
-  const connectSrc = !ALLOWED_ORIGIN || allowAnyOrigin
-    ? "'self' http://localhost:3000 http://127.0.0.1:3000 http://localhost:8080 http://127.0.0.1:8080"
-    : "'self' " + allowedOrigins.filter((o) => o !== 'null').join(' ');
+  const connectSrc = "'self' " + ALLOWED_ORIGINS.filter((o) => o !== 'null').join(' ');
   res.setHeader('Content-Security-Policy',
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
     "font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src " + connectSrc + "; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
   if (req.headers['x-forwarded-proto'] === 'https') res.setHeader('Strict-Transport-Security', 'max-age=15552000');
-  const origin = req.headers.origin;
-  if (ALLOWED_ORIGIN && origin && (allowAnyOrigin || allowedOrigins.includes(origin))) {
-    // Reflect exact origin (needed for credentialed requests; "null" for file://)
-    res.setHeader('Access-Control-Allow-Origin', allowAnyOrigin ? '*' : origin);
-    res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  }
+  applyCorsHeaders(req, res);
 }
 
 const safeEq = (a, b) =>
@@ -411,7 +430,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/admin') { res.writeHead(301, { Location: '/admin/' }); return res.end(); }
     if (url.pathname.startsWith('/admin/') && !requireAdmin(req, res)) return;
 
-    if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+    if (req.method === 'OPTIONS') {
+      applyCorsHeaders(req, res);
+      res.writeHead(204);
+      return res.end();
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') throw bad('Method not allowed', null, 405);
     await serveStatic(req, res, url.pathname);
   } catch (e) {
